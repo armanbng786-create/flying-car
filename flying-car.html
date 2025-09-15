@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Flying Car — Building Runner</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  html,body{height:100%;margin:0;background:#0b1020;display:flex;align-items:center;justify-content:center;}
+  canvas{display:block;background:linear-gradient(#081026,#0b0f1a);box-shadow:0 10px 30px rgba(0,0,0,0.6);}
+  .info{position:fixed;left:12px;top:12px;color:#cfe8ff;font-family:sans-serif;z-index:10}
+  .hint{position:fixed;right:12px;top:12px;color:#cfe8ff;font-family:sans-serif;z-index:10}
+</style>
+</head>
+<body>
+<div class="info">Space / Click / Tap → Boost</div>
+<div class="hint" id="score">Score: 0</div>
+<canvas id="game" width="900" height="600"></canvas>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // Game state
+  let running = false;
+  let gameOver = false;
+  let score = 0;
+  let high = localStorage.getItem('fcar_high') || 0;
+
+  // Flying car (player)
+  const car = {
+    x: 180,
+    y: H/2,
+    vy: 0,
+    w: 78,
+    h: 40,
+    gravity: 900,    // pixels/sec^2
+    boost: -360,     // impulse
+    rot: 0
+  };
+
+  // Building columns (like pipes)
+  const buildings = [];
+  const gapMin = 130, gapMax = 220;
+  const colW = 110;
+  const spacing = 280; // distance between columns
+  let lastX = 900;
+
+  const speed = 220; // world scroll speed px/sec
+
+  // Particles for engine
+  const particles = [];
+
+  // Timing
+  let lastTime = performance.now();
+
+  function reset(){
+    buildings.length = 0;
+    lastX = 900;
+    score = 0;
+    car.y = H/2; car.vy = 0; car.rot = 0;
+    running = true; gameOver = false;
+    spawnInitialColumns();
+  }
+
+  function spawnInitialColumns(){
+    for(let i=0;i<4;i++){
+      spawnColumn(lastX + i*spacing);
+    }
+    lastX += 4*spacing;
+  }
+
+  function spawnColumn(x){
+    const gap = gapMin + Math.random()*(gapMax-gapMin);
+    // gap center Y a bit varied
+    const gapY = 120 + Math.random()*(H-240);
+    const topH = Math.max(40, gapY - gap/2);
+    const bottomY = gapY + gap/2;
+    const bottomH = Math.max(40, H - bottomY);
+    buildings.push({
+      x: x,
+      w: colW,
+      topH: topH,
+      bottomY: bottomY,
+      bottomH: bottomH,
+      color: '#1f2937',
+      windows: true,
+      passed:false
+    });
+    lastX = x;
+  }
+
+  // Input
+  let isPressed = false;
+  function doBoost(){
+    if(gameOver) { reset(); return; }
+    car.vy = car.boost;
+    isPressed = true;
+    // small particle burst
+    for(let i=0;i<10;i++){
+      particles.push({
+        x: car.x - 30 + Math.random()*10,
+        y: car.y + car.h/4 + (Math.random()*8-4),
+        vx: -50 - Math.random()*120,
+        vy: (Math.random()*40-20),
+        life: 0.35 + Math.random()*0.2,
+        t: 0
+      });
+    }
+  }
+
+  window.addEventListener('keydown', e => { if(e.code === 'Space') { e.preventDefault(); doBoost(); }});
+  canvas.addEventListener('mousedown', e => doBoost());
+  canvas.addEventListener('touchstart', e => { e.preventDefault(); doBoost(); }, {passive:false});
+  window.addEventListener('mouseup', ()=> isPressed=false);
+  window.addEventListener('touchend', ()=> isPressed=false);
+
+  // Collision check (AABB-ish)
+  function hitTestCarColumn(col){
+    // car rectangle
+    const cx = car.x, cy = car.y, cw = car.w, ch = car.h;
+    // top building rect
+    const tx = col.x, ty = 0, tw = col.w, th = col.topH;
+    if(rectIntersect(cx-cw/2, cy-ch/2, cw, ch, tx, ty, tw, th)) return true;
+    // bottom building
+    const bx = col.x, by = col.bottomY, bw = col.w, bh = col.bottomH;
+    if(rectIntersect(cx-cw/2, cy-ch/2, cw, ch, bx, by, bw, bh)) return true;
+    return false;
+  }
+  function rectIntersect(x1,y1,w1,h1,x2,y2,w2,h2){
+    return !(x1+w1 < x2 || x2+w2 < x1 || y1+h1 < y2 || y2+h2 < y1);
+  }
+
+  // Draw futuristic car
+  function drawCar(){
+    ctx.save();
+    ctx.translate(car.x, car.y);
+    ctx.rotate(car.rot);
+    // body
+    const grd = ctx.createLinearGradient(-40, -20, 40, 20);
+    grd.addColorStop(0,'#00e5ff'); grd.addColorStop(1,'#7c3cff');
+    ctx.fillStyle = grd;
+    roundRect(ctx, -car.w/2, -car.h/2, car.w, car.h, 8);
+    ctx.fill();
+    // cockpit
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    roundRect(ctx, -12, -car.h/2 + 4, 26, 18, 4);
+    ctx.fill();
+    // wings
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillRect(-car.w/2 - 6, -8, 8, 16);
+    ctx.fillRect(car.w/2 -2, -8, 8, 16);
+
+    // lights front
+    ctx.fillStyle = '#fffa80';
+    ctx.fillRect(car.w/2 - 8, -10, 4, 6);
+    ctx.fillRect(car.w/2 - 8, 4, 4, 6);
+
+    ctx.restore();
+  }
+
+  function roundRect(ctx,x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  // windows on building
+  function drawWindows(col,x,y,w,h,rows,cols){
+    ctx.fillStyle = 'rgba(255,255,200,0.06)';
+    const pad = 8;
+    const cellW = (w - pad*(cols+1)) / cols;
+    const cellH = (h - pad*(rows+1)) / rows;
+    for(let r=0;r<rows;r++){
+      for(let c=0;c<cols;c++){
+        const wx = x + pad + c*(cellW+pad);
+        const wy = y + pad + r*(cellH+pad);
+        const v = Math.random();
+        ctx.fillStyle = v>0.6 ? 'rgba(255,255,180,0.18)' : 'rgba(255,255,210,0.06)';
+        ctx.fillRect(wx, wy, cellW, cellH);
+      }
+    }
+  }
+
+  // update loop
+  function update(dt){
+    if(!running) return;
+    // physics
+    car.vy += car.gravity * dt;
+    car.y += car.vy * dt;
+
+    // rotate for effect
+    car.rot = Math.max(-0.6, Math.min(0.6, car.vy / 600));
+
+    // spawn columns
+    if(lastX - (buildings.length?buildings[buildings.length-1].x:0) < spacing - 10){
+      spawnColumn(lastX + spacing);
+      lastX += spacing;
+    }
+    // move columns left
+    for(const col of buildings){
+      col.x -= speed * dt;
+      // mark passed for score
+      if(!col.passed && col.x + col.w < car.x - car.w/2){
+        col.passed = true;
+        score++;
+        document.getElementById('score').innerText = 'Score: ' + score + '  High: ' + high;
+        // small sound-ish particle
+        for(let i=0;i<6;i++){
+          particles.push({
+            x: car.x, y: car.y, vx: Math.random()*120-60, vy: Math.random()*-120, life: 0.5 + Math.random()*0.3, t:0
+          });
+        }
+      }
+    }
+
+    // remove off-screen columns
+    while(buildings.length && buildings[0].x + colW < -60) buildings.shift();
+
+    // particles update
+    for(let i=particles.length-1;i>=0;i--){
+      const p = particles[i];
+      p.t += dt;
+      if(p.t >= p.life) particles.splice(i,1);
+      p.x += p.vx * dt;
+      p.y += p.vy * dt + 60 * dt;
+      p.vy += 120 * dt;
+    }
+
+    // collision with top / bottom
+    if(car.y - car.h/2 < 0 || car.y + car.h/2 > H){
+      endGame();
+    }
+
+    // collision with buildings
+    for(const col of buildings){
+      if(hitTestCarColumn(col)){
+        endGame();
+        break;
+      }
+    }
+  }
+
+  function endGame(){
+    if(gameOver) return;
+    running = false; gameOver = true;
+    if(score > high){ high = score; localStorage.setItem('fcar_high', high); }
+    setTimeout(()=> {
+      // show game over overlay simple
+      ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0,0,W,H);
+      ctx.fillStyle = '#fff'; ctx.font = '32px sans-serif'; ctx.textAlign='center';
+      ctx.fillText('Game Over', W/2, H/2 - 30);
+      ctx.font = '20px sans-serif';
+      ctx.fillText('Score: ' + score + '   High: ' + high, W/2, H/2 + 6);
+      ctx.fillText('Click / Space to Restart', W/2, H/2 + 46);
+    }, 80);
+  }
+
+  // render
+  function render(){
+    // clear
+    ctx.clearRect(0,0,W,H);
+
+    // background gradient city glow
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#071025'); g.addColorStop(1,'#08101a');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+    // distant skyline
+    ctx.fillStyle = '#050613'; ctx.fillRect(0, H-160, W, 160);
+
+    // buildings (draw far ones darker)
+    for(const col of buildings){
+      // top building
+      ctx.fillStyle = col.color;
+      ctx.fillRect(col.x, 0, col.w, col.topH);
+      // bottom building
+      ctx.fillRect(col.x, col.bottomY, col.w, col.bottomH);
+
+      // windows pattern
+      drawWindows(col, col.x, 0, col.w, col.topH, Math.max(2, Math.floor(col.topH/40)), Math.max(2, Math.floor(col.w/30)));
+      drawWindows(col, col.x, col.bottomY, col.w, col.bottomH, Math.max(2, Math.floor(col.bottomH/40)), Math.max(2, Math.floor(col.w/30)));
+      // neon edge
+      ctx.strokeStyle = 'rgba(0,180,255,0.06)'; ctx.lineWidth=2;
+      ctx.strokeRect(col.x+1, 1, col.w-2, col.topH-2);
+      ctx.strokeRect(col.x+1, col.bottomY+1, col.w-2, col.bottomH-2);
+    }
+
+    // particles
+    for(const p of particles){
+      const alpha = Math.max(0, 1 - p.t / p.life);
+      ctx.fillStyle = `rgba(255,200,120,${alpha})`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 3 + Math.random()*2, 0, Math.PI*2); ctx.fill();
+    }
+
+    // draw car
+    drawCar();
+
+    // HUD handled separately
+  }
+
+  // main loop
+  function loop(now){
+    const dt = Math.min(0.04, (now - lastTime)/1000);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // start
+  reset();
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+
+  // initial columns slightly offscreen
+  // auto spawn a few more to ensure continuity
+  for(let i=0;i<6;i++){ spawnColumn(lastX + i*spacing); lastX += spacing; }
+
+  // set initial score text
+  document.getElementById('score').innerText = 'Score: 0  High: ' + high;
+
+})();
+</script>
+</body>
+</html>
